@@ -1,64 +1,74 @@
-# Go-Redis (Lite)
+# Go Key-Value Store
 
-![Go Version](https://img.shields.io/badge/Go-1.23+-00ADD8?style=flat&logo=go)
+A TCP server and interactive client written in Go. The server keeps values in memory and replays an append-only log on startup. The restart demo shows why a value can survive even after its expiry time has passed.
 
-A high-performance, persistent in-memory key-value store built from scratch in Go.
+## Run locally
 
-This project mimics the core architecture of **Redis**, featuring a custom TCP protocol, concurrent request handling, automatic key eviction (TTL), and disk persistence (AOF).
+Use Go 1.25.1 or newer and a free TCP port `6379`. Run this demo on a trusted network. The server listens on all interfaces and accepts commands without authentication.
 
-## 🚀 Features
+**Terminal 1 · Server**
 
-- **Custom TCP Protocol:** Handles raw TCP connections and parses custom text commands (`SET`, `GET`, `SETEX`).
-- **Concurrency Safe:** Uses `sync.RWMutex` to ensure safe concurrent reads and writes across multiple clients.
-- **Persistence (AOF):** Implements an **Append-Only File** strategy to save every write command to disk. Data survives server crashes and restarts.
-- **Automatic Eviction (TTL):** Features a background Garbage Collector (Goroutine) that actively scans and deletes expired keys.
-- **Lazy Expiration:** Checks key validity on access to ensure no stale data is ever returned.
+```sh
+git clone https://github.com/Khush-Ojha/Go-Key-Value.git
+cd Go-Key-Value
+go run main.go
+```
 
-## 🛠️ Architecture
+**Terminal 2 · Client**
 
-- **Server:** Listens on port `:6379`. Spawns a dedicated Goroutine for every new connection.
-- **Storage:** In-memory `map[string]Item` protected by Read/Write Mutexes.
-- **Garbage Collector:** A dedicated background thread that runs every 1 second to clean up expired keys.
+From the same repository directory, run the client after the server starts.
 
-## 💻 Tech Stack
+```sh
+go run client.go
+```
 
-- **Language:** Go (Golang)
-- **Networking:** `net` (Raw TCP)
-- **Concurrency:** Goroutines, Channels, `sync.Mutex`
-- **I/O:** `bufio`, `os` (File persistence)
+The [client](client.go) connects to `localhost:6379` and displays `>>`. Type the commands after the prompt. The server uses a custom line-based protocol that is incompatible with Redis clients.
 
-## 🏃‍♂️ Quick Start
+## Try a restart
 
-1.  **Clone the repository**
+Set a permanent key and a key with a two-second lifetime.
 
-    ```bash
-    git clone [https://github.com/Khush-Ojha/Go-Key-Value.git](https://github.com/Khush-Ojha/Go-Key-Value.git)
-    cd go-redis
-    ```
+```text
+>> SET driver khush
+Server: OK
+>> GET driver
+Server: khush
+>> SETEX lap 2 fast
+Server: OK
+```
 
-2.  **Start the Server**
+Wait at least three seconds, then read the temporary key.
 
-    ```bash
-    go run main.go
-    ```
+```text
+>> GET lap
+Server: (nil)
+```
 
-    _Server will start on port :6379 and restore any previous data from `database.aof`._
+Stop the client and server with Ctrl+C. Restart the server from the same directory, reconnect the client, and read both keys.
 
-3.  **Run the Client** (In a separate terminal)
-    ```bash
-    go run client.go
-    ```
+```text
+>> GET driver
+Server: khush
+>> GET lap
+Server: fast
+```
 
-## 🧪 Commands
+**Why did `lap` come back?** The [replay loop](main.go#L63) restores `SETEX` values with an expiry of zero. Expiration removes the in-memory entry, but the original write stays in the log. A restart therefore restores even previously expired keys as permanent values.
 
-| Command   | Usage                     | Description                                      |
-| :-------- | :------------------------ | :----------------------------------------------- |
-| **SET**   | `SET key value`           | Saves a key permanently.                         |
-| **GET**   | `GET key`                 | Retrieves a key. Returns `(nil)` if not found.   |
-| **SETEX** | `SETEX key seconds value` | Saves a key that self-destructs after X seconds. |
+## Commands
 
-## 🧠 Key Learnings
+| Command | Behavior |
+| --- | --- |
+| `SET key value` | Creates or replaces a value and clears its expiry |
+| `GET key` | Returns the value or `(nil)` for a missing or expired key |
+| `SETEX key seconds value` | Sets a value with a lifetime for the current session |
 
-- **Memory Management:** Implemented both active (GC) and passive (Lazy) expiration strategies.
-- **Durability:** Learned how to bridge the gap between volatile memory (RAM) and non-volatile storage (Disk) using write-ahead logging.
-- **Race Conditions:** Solved data corruption issues using granular locking (`RLock` vs `Lock`).
+Use uppercase commands and single-word keys and values. The live handler accepts lowercase commands, but replay recognizes only uppercase writes. The server splits input on whitespace.
+
+## Storage and concurrency
+
+- [Each client connection](main.go#L115) runs in its own goroutine. A read/write mutex protects the shared map.
+- Reads check expiry immediately. A [background sweep](main.go#L96) also removes expired entries once per second.
+- Writes append to [database.aof](database.aof) in the server’s working directory. The repository includes a sample log, so running the demo there modifies a tracked file.
+
+The [replay test](https://github.com/Khush-Ojha/Khush-Ojha/blob/2a764b0c1640a0f2245a8a3c5f0cf9955e82a0f3/evidence/README.md#log-replay) checks 1,000 permanent keys, an overwrite, and a temporary key in a separate directory.
